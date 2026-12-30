@@ -41,8 +41,12 @@ textarea{width:100%;min-height:300px;font:inherit;padding:12px}
 #cam button,#cam .tool{background:none;border:0;color:#fff;padding:8px;cursor:pointer;text-align:center;font-size:.85rem}
 .bar{display:flex;justify-content:space-between;align-items:center;padding:12px}
 #view{flex:1;min-height:0;position:relative;background:#000}
-#view video,#view img{position:absolute;width:100%;height:100%;object-fit:contain}
-#msg{position:absolute;bottom:8px;left:8px;right:8px;text-align:center;background:#000a;padding:6px;border-radius:6px}
+#view video{position:absolute;width:100%;height:100%;object-fit:contain}
+#shots{position:absolute;bottom:8px;left:8px;right:8px;display:flex;gap:8px}
+#shots div{position:relative;width:64px;height:84px;background:#fff;color:#000;border-radius:6px;overflow:hidden;display:grid;place-items:center}
+#shots img{width:100%;height:100%;object-fit:cover}
+#cam #shots button{position:absolute;top:0;right:0;background:#000b;padding:2px 7px}
+#msg{position:absolute;top:8px;left:8px;right:8px;text-align:center;background:#000a;padding:6px;border-radius:6px}
 #cam .tab{flex:1;border-bottom:3px solid transparent;font-size:1rem}
 #cam .tab.on{border-color:#4a90ff}
 .tool span{display:grid;place-items:center;width:54px;height:54px;margin:0 auto 4px;border-radius:50%;background:#ffffff1a;font-size:1.4rem}
@@ -60,7 +64,7 @@ textarea{width:100%;min-height:300px;font:inherit;padding:12px}
   </div>
   <div id="view">
     <video id="video" autoplay playsinline muted></video>
-    <img id="shot" alt="Captured document" hidden>
+    <div id="shots"></div>
     <div id="msg" role="status">Starting camera...</div>
   </div>
   <div class="bar">
@@ -69,8 +73,8 @@ textarea{width:100%;min-height:300px;font:inherit;padding:12px}
   </div>
   <div class="bar">
     <label class="tool"><span>📄</span>PDFs<input type="file" id="pdfs" accept="application/pdf"></label>
-    <label class="tool"><span>🖼️</span>Gallery<input type="file" id="gallery" accept="image/jpeg,image/png,image/webp"></label>
-    <button class="tool" id="shoot"><span></span><b id="shootText">Camera</b></button>
+    <label class="tool"><span>🖼️</span>Gallery<input type="file" id="gallery" multiple accept="image/jpeg,image/png,image/webp"></label>
+    <button class="tool" id="shoot"><span></span><b>Camera</b></button>
     <button class="tool" id="proceed" disabled><span>✓</span>Proceed</button>
   </div>
 </div>
@@ -86,7 +90,7 @@ textarea{width:100%;min-height:300px;font:inherit;padding:12px}
   <h2>Scan or upload document</h2>
   <button id="open">Open camera</button>
   <div class="row">
-    <label class="btn primary">Upload image or PDF<input type="file" id="file" accept="image/jpeg,image/png,image/webp,application/pdf"></label>
+    <label class="btn primary">Upload image or PDF<input type="file" id="file" multiple accept="image/jpeg,image/png,image/webp,application/pdf"></label>
     <label class="btn">Take photo<input type="file" id="camera" accept="image/*" capture="environment"></label>
     <select id="type" aria-label="Document type">
       <option value="auto">Detect automatically</option><option value="ledger">Ledger or account book</option>
@@ -131,28 +135,65 @@ textarea{width:100%;min-height:300px;font:inherit;padding:12px}
 const API_BASE = "";
 
 const $ = id => document.getElementById(id);
-let file, url, ctrl, data, past = [], future = [];
+let files = [], urls = [], ctrl, data, past = [], future = [], queue = Promise.resolve();
 const say = m => $("status").textContent = m;
+const fail = m => { say(m); note(m); };
 
-function pick(e){
-  const f = e.target.files[0]; e.target.value = "";
-  if(f) load(f);
+// Shrinks photos so uploads are small; 2000px keeps receipt text readable
+async function shrink(f){
+  const bmp = await createImageBitmap(f);
+  const scale = Math.min(1, 2000 / Math.max(bmp.width, bmp.height));
+  const c = document.createElement("canvas");
+  c.width = bmp.width * scale; c.height = bmp.height * scale;
+  const g = c.getContext("2d");
+  g.fillStyle = "#fff"; g.fillRect(0, 0, c.width, c.height);
+  g.drawImage(bmp, 0, 0, c.width, c.height);
+  const blob = await new Promise(r => c.toBlob(r, "image/jpeg", 0.8));
+  return new File([blob], f.name, {type:"image/jpeg"});
 }
-function load(f){
-  if(!["image/jpeg","image/png","image/webp","application/pdf"].includes(f.type)) return say("Unsupported file. Choose JPG, PNG, WEBP or PDF."), note("Unsupported file. Choose JPG, PNG, WEBP or PDF.");
-  if(f.size > 10*1024*1024 || !f.size) return say("File is empty or larger than 10 MB."), note("File is empty or larger than 10 MB.");
+function pick(e){
+  const list = [...e.target.files]; e.target.value = "";
+  add(list);
+}
+function add(list){
+  queue = queue.then(async () => {
+    for(const f of list){
+      if(f.type === "application/pdf"){
+        if(f.size > 3*1024*1024){ fail("PDF is larger than 3 MB."); continue; }
+        files = [f]; changed();
+      }else if(["image/jpeg","image/png","image/webp"].includes(f.type)){
+        if(files[0]?.type === "application/pdf") files = [];
+        if(files.length >= 4){ fail("You can scan up to 4 receipts at a time."); break; }
+        files.push(await shrink(f)); changed();
+      }else fail("Unsupported file. Choose JPG, PNG, WEBP or PDF.");
+    }
+  }).catch(() => fail("Could not open that photo. Try another one."));
+}
+function changed(){
   if(ctrl) ctrl.abort();
-  file = f; data = null; past = []; future = [];
-  if(url) URL.revokeObjectURL(url);
-  url = URL.createObjectURL(f);
-  const el = document.createElement(f.type === "application/pdf" ? "iframe" : "img");
-  el.src = url; el.title = el.alt = "Original document";
-  const link = document.createElement("a");
-  link.href = url; link.target = "_blank"; link.textContent = "Open original";
-  $("preview").replaceChildren(el, link);
-  $("editor").hidden = true; $("empty").hidden = false; $("run").disabled = false;
-  say(f.name + " is ready.");
-  showShot(f);
+  ctrl = null; data = null; past = []; future = [];
+  urls.forEach(u => URL.revokeObjectURL(u));
+  urls = files.map(f => URL.createObjectURL(f));
+  $("preview").replaceChildren(...files.map((f,i) => {
+    const el = document.createElement(f.type === "application/pdf" ? "a" : "img");
+    if(el.tagName === "A"){ el.href = urls[i]; el.target = "_blank"; el.textContent = "Open " + f.name; }
+    else { el.src = urls[i]; el.alt = "Receipt " + (i+1); }
+    return el;
+  }));
+  $("shots").replaceChildren(...files.map((f,i) => {
+    const box = document.createElement("div");
+    const x = document.createElement("button");
+    x.textContent = "✕"; x.setAttribute("aria-label", "Remove " + (i+1));
+    x.onclick = () => { files.splice(i,1); changed(); };
+    if(f.type === "application/pdf") box.append("PDF");
+    else { const im = document.createElement("img"); im.src = urls[i]; im.alt = "Scan " + (i+1); box.append(im); }
+    box.append(x);
+    return box;
+  }));
+  $("editor").hidden = true; $("empty").hidden = false;
+  $("run").disabled = $("proceed").disabled = !files.length;
+  const m = files.length ? (files[0].type === "application/pdf" ? "PDF selected." : files.length + " of 4 added.") + " Tap Proceed." : "";
+  say(m || "No document selected."); note(m);
 }
 $("file").onchange = $("camera").onchange = pick;
 
@@ -161,11 +202,14 @@ $("run").onclick = async () => {
   if(data && !confirm("Extract again? Your edits will be replaced.")) return;
   const mine = ctrl = new AbortController();
   const timer = setTimeout(() => mine.abort(), 120000);
-  const body = new FormData();
-  body.append("file", file); body.append("doc_type", $("type").value);
   $("run").disabled = true; say("Uploading and reading your document...");
   try{
-    const res = await fetch(API_BASE + "/api/process", {method:"POST", body, signal:mine.signal});
+    const parts = await Promise.all(files.map(f => new Promise((ok, no) => {
+      const r = new FileReader();
+      r.onload = () => ok({mime:f.type, data:r.result.split(",")[1]});
+      r.onerror = no; r.readAsDataURL(f);
+    })));
+    const res = await fetch(API_BASE + "/api/process", {method:"POST", headers:{"Content-Type":"application/json"}, body:JSON.stringify({doc_type:$("type").value, files:parts}), signal:mine.signal});
     const json = await res.json().catch(() => ({}));
     if(!res.ok) throw new Error(json.detail || "Server error " + res.status);
     if(mine !== ctrl) return;
@@ -290,13 +334,6 @@ document.querySelectorAll("[data-act]").forEach(b => b.onclick = () => {
 let stream, starting = 0;
 const note = m => { $("msg").textContent = m; $("msg").hidden = !m; };
 
-function showShot(f){
-  const img = f.type.startsWith("image/");
-  $("shot").hidden = !img; if(img) $("shot").src = url;
-  $("video").hidden = true; stopCamera();
-  $("proceed").disabled = false; $("shootText").textContent = "Retake";
-  note(img ? "" : f.name + " selected. Tap Proceed.");
-}
 function stopCamera(){
   starting++;
   stream?.getTracks().forEach(t => t.stop()); stream = null;
@@ -305,8 +342,8 @@ function stopCamera(){
 async function startCamera(){
   stopCamera();
   const id = starting, hd = $("hd").getAttribute("aria-pressed") === "true";
-  $("cam").hidden = false; $("shot").hidden = true; $("video").hidden = false;
-  $("proceed").disabled = true; $("shootText").textContent = "Camera";
+  $("cam").hidden = false;
+  $("proceed").disabled = !files.length;
   note("Starting camera...");
   try{
     const s = await navigator.mediaDevices.getUserMedia({audio:false, video:{facingMode:"environment", width:{ideal:hd ? 3840 : 1920}, height:{ideal:hd ? 2160 : 1080}}});
@@ -317,14 +354,14 @@ async function startCamera(){
   }
 }
 $("shoot").onclick = () => {
-  if($("shootText").textContent === "Retake") return startCamera();
+  if(files.length >= 4 && files[0].type !== "application/pdf") return note("4 of 4 added. Tap Proceed.");
   const v = $("video");
   if(!stream || !v.videoWidth) return $("camera").click();
   const c = document.createElement("canvas");
   c.width = v.videoWidth; c.height = v.videoHeight;
   c.getContext("2d").drawImage(v, 0, 0);
   const id = starting;
-  c.toBlob(b => { if(b && id === starting) load(new File([b], "scan.jpg", {type:"image/jpeg"})); }, "image/jpeg", 0.92);
+  c.toBlob(b => { if(b && id === starting) add([new File([b], "scan.jpg", {type:"image/jpeg"})]); }, "image/jpeg", 0.92);
 };
 const closeCamera = () => { stopCamera(); $("cam").hidden = true; };
 $("close").onclick = closeCamera;
@@ -350,7 +387,7 @@ document.querySelectorAll(".tab").forEach(b => b.onclick = () => {
   $("type").value = b.dataset.type;
 });
 document.addEventListener("visibilitychange", () => {
-  if($("cam").hidden || $("shootText").textContent === "Retake") return;
+  if($("cam").hidden) return;
   document.hidden ? stopCamera() : startCamera();
 });
 startCamera();
