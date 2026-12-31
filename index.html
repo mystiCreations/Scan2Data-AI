@@ -34,6 +34,12 @@ td input,th input{border:0;background:transparent;font:inherit;padding:8px;min-w
 th{background:#e6eefb}
 .low,.low input,.low textarea{background:var(--mark)}
 .block{margin:0 0 16px}
+.check{white-space:pre-line;font-weight:700}
+.block>input,.block>textarea{text-align:inherit}
+.two{display:grid;grid-template-columns:1fr 1fr;gap:8px;align-items:start}
+.two>.field{grid-template-columns:1fr auto;margin:0}
+.two>.field input:nth-child(2){grid-row:2;grid-column:1}
+.two>button{grid-column:1/-1}
 .block>input,.field input{width:100%;font:inherit;padding:8px;border:0;border-bottom:1px solid var(--line)}
 .title{font-size:1.3rem;font-weight:700;text-align:center}
 .field{display:grid;grid-template-columns:2fr 3fr auto;gap:6px;margin-bottom:4px}
@@ -47,7 +53,9 @@ textarea{width:100%;min-height:300px;font:inherit;padding:12px}
 #cam button,#cam .tool{background:none;border:0;color:#fff;padding:8px;cursor:pointer;text-align:center;font-size:.85rem}
 .bar{display:flex;justify-content:space-between;align-items:center;padding:12px}
 #view{flex:1;min-height:0;position:relative;background:#000}
-#view video{position:absolute;width:100%;height:100%;object-fit:contain}
+#view video{position:absolute;inset:0;width:100%;height:100%;object-fit:cover}
+#crop{position:fixed;inset:0;z-index:10;background:#101a2e;color:#fff;display:flex;flex-direction:column;padding:env(safe-area-inset-top) 0 env(safe-area-inset-bottom)}
+#crop svg{flex:1;min-height:0;width:100%;touch-action:none;padding:14px;overflow:visible}
 #shots{position:absolute;bottom:8px;left:8px;right:8px;display:flex;gap:8px}
 #shots div{position:relative;width:64px;height:84px;background:#fff;color:#000;border-radius:6px;overflow:hidden;display:grid;place-items:center}
 #shots img{width:100%;height:100%;object-fit:cover}
@@ -58,7 +66,7 @@ textarea{width:100%;min-height:300px;font:inherit;padding:12px}
 .tool span{display:grid;place-items:center;width:54px;height:54px;margin:0 auto 4px;border-radius:50%;background:#ffffff1a;font-size:1.4rem}
 #cam #shoot span{width:70px;height:70px;background:#fff;border:5px solid #999}
 #cam #hd[aria-pressed=true]{color:#6eaaff;font-weight:700}
-@media print{#cam,header,main{display:none!important}#print{display:block;white-space:pre-wrap}#print td,#print th{padding:4px 8px}}
+@media print{#crop{display:none!important}#print .kv td{border:0;border-bottom:1px solid #bbb}#print .kv td:first-child{font-weight:700;width:35%}#print .items tr:first-child{font-weight:700;background:#eee}#print table{margin-bottom:16px}#cam,header,main{display:none!important}#print{display:block;white-space:pre-wrap}#print td,#print th{padding:4px 8px}}
 </style>
 </head>
 <body>
@@ -83,6 +91,12 @@ textarea{width:100%;min-height:300px;font:inherit;padding:12px}
     <button class="tool" id="shoot"><span></span><b>Camera</b></button>
     <button class="tool" id="proceed" disabled><span>✓</span>Proceed</button>
   </div>
+</div>
+
+<div id="crop" hidden>
+  <p class="bar">Drag the red corners to the edges of the paper</p>
+  <svg id="cropSvg"></svg>
+  <div class="bar"><button id="cropCancel">Retake</button><button id="cropFull">Full photo</button><button id="cropOk" class="primary">Crop</button></div>
 </div>
 
 <header><div class="wrap">
@@ -156,6 +170,107 @@ async function shrink(f){
   const blob = await new Promise(r => c.toBlob(r, "image/jpeg", 0.8));
   return new File([blob], f.name, {type:"image/jpeg"});
 }
+// Finds the largest bright area (the paper) and returns its four corners, or null
+function findPaper(px, w, h){
+  const gray = new Uint8Array(w*h), hist = new Array(256).fill(0);
+  let total = 0;
+  for(let i=0;i<w*h;i++){
+    gray[i] = px[i*4]*.3 + px[i*4+1]*.59 + px[i*4+2]*.11;
+    hist[gray[i]]++; total += gray[i];
+  }
+  let cut = 127, best = 0, n = 0, sum = 0;
+  for(let t=0;t<256;t++){ // Otsu: the level that best separates paper from background
+    n += hist[t]; sum += t*hist[t];
+    if(!n || n === w*h) continue;
+    const v = n*(w*h-n)*(sum/n - (total-sum)/(w*h-n))**2;
+    if(v > best){ best = v; cut = t; }
+  }
+  const seen = new Uint8Array(w*h);
+  let top = null;
+  for(let start=0;start<w*h;start++){
+    if(seen[start] || gray[start] <= cut) continue;
+    const stack = [start], ends = [[1e9],[-1e9],[-1e9],[1e9]];
+    let size = 0;
+    seen[start] = 1;
+    while(stack.length){
+      const i = stack.pop(), x = i%w, y = i/w|0;
+      size++;
+      [x+y, x-y, x+y, x-y].forEach((score,k) => {
+        if(k === 0 || k === 3 ? score < ends[k][0] : score > ends[k][0]) ends[k] = [score,x,y];
+      });
+      for(const j of [x ? i-1 : -1, x < w-1 ? i+1 : -1, i-w, i+w])
+        if(j >= 0 && j < w*h && !seen[j] && gray[j] > cut){ seen[j] = 1; stack.push(j); }
+    }
+    if(!top || size > top.size) top = {size, q:ends.map(e => [e[1]/(w-1), e[2]/(h-1)])};
+  }
+  return top && top.size > w*h*.15 && top.size < w*h*.97 ? top.q : null; // top-left, top-right, bottom-right, bottom-left
+}
+async function crop(file){
+  const bmp = await createImageBitmap(file), W = bmp.width, H = bmp.height;
+  const canvas = (w,h) => Object.assign(document.createElement("canvas"), {width:w, height:h});
+  const k = 300 / Math.max(W,H), small = canvas(Math.round(W*k), Math.round(H*k));
+  small.getContext("2d").drawImage(bmp, 0, 0, small.width, small.height);
+  const found = findPaper(small.getContext("2d").getImageData(0,0,small.width,small.height).data, small.width, small.height);
+  const q = (found || [[.03,.03],[.97,.03],[.97,.97],[.03,.97]]).map(([x,y]) => [x*W, y*H]);
+  const svg = $("cropSvg"), url = URL.createObjectURL(file);
+  const make = (tag, attrs) => { const e = document.createElementNS("http://www.w3.org/2000/svg", tag); for(const a in attrs) e.setAttribute(a, attrs[a]); return e; };
+  $("crop").hidden = false;
+  svg.setAttribute("viewBox", `0 0 ${W} ${H}`);
+  const r = 16 * Math.max(W / svg.clientWidth, H / svg.clientHeight);
+  const poly = make("polygon", {fill:"none", stroke:"#ff2d2d", "stroke-width":r/4});
+  const dots = q.map(() => make("circle", {r, fill:"#ff2d2d88", stroke:"#ff2d2d", "stroke-width":r/5}));
+  const draw = () => {
+    poly.setAttribute("points", q.map(c => c.join(",")).join(" "));
+    dots.forEach((d,i) => { d.setAttribute("cx", q[i][0]); d.setAttribute("cy", q[i][1]); });
+  };
+  svg.replaceChildren(make("image", {href:url, width:W, height:H}), poly, ...dots);
+  draw();
+  let held = -1;
+  const point = e => new DOMPoint(e.clientX, e.clientY).matrixTransform(svg.getScreenCTM().inverse());
+  svg.onpointerdown = e => {
+    const p = point(e), d = q.map(c => Math.hypot(c[0]-p.x, c[1]-p.y)), i = d.indexOf(Math.min(...d));
+    if(d[i] < r*3){ held = i; svg.setPointerCapture(e.pointerId); }
+  };
+  svg.onpointermove = e => {
+    if(held < 0) return;
+    const p = point(e);
+    q[held] = [Math.min(W, Math.max(0,p.x)), Math.min(H, Math.max(0,p.y))]; draw();
+  };
+  svg.onpointerup = svg.onpointercancel = () => held = -1;
+  const choice = await new Promise(done => {
+    $("cropOk").onclick = () => done("crop");
+    $("cropFull").onclick = () => done("full");
+    $("cropCancel").onclick = () => done(null);
+  });
+  $("crop").hidden = true;
+  URL.revokeObjectURL(url);
+  if(!choice) return null;
+  if(choice === "full") return file;
+  return new File([await straighten(bmp, q)], file.name, {type:"image/jpeg"});
+}
+// Cuts out the four-corner area and stretches it into a straight rectangle
+function straighten(bmp, q){
+  const dist = (a,b) => Math.hypot(a[0]-b[0], a[1]-b[1]);
+  const w = Math.max(1, Math.round(Math.max(dist(q[0],q[1]), dist(q[3],q[2]))));
+  const h = Math.max(1, Math.round(Math.max(dist(q[0],q[3]), dist(q[1],q[2]))));
+  const src = Object.assign(document.createElement("canvas"), {width:bmp.width, height:bmp.height});
+  src.getContext("2d").drawImage(bmp, 0, 0);
+  const from = src.getContext("2d").getImageData(0,0,src.width,src.height).data;
+  const out = Object.assign(document.createElement("canvas"), {width:w, height:h});
+  const to = out.getContext("2d").createImageData(w,h);
+  for(let y=0;y<h;y++){
+    const v = y/h;
+    const ax = q[0][0]+(q[3][0]-q[0][0])*v, ay = q[0][1]+(q[3][1]-q[0][1])*v;
+    const bx = q[1][0]+(q[2][0]-q[1][0])*v, by = q[1][1]+(q[2][1]-q[1][1])*v;
+    for(let x=0;x<w;x++){
+      const sx = Math.min(src.width-1, Math.round(ax+(bx-ax)*x/w)), sy = Math.min(src.height-1, Math.round(ay+(by-ay)*x/w));
+      const a = (sy*src.width+sx)*4, b = (y*w+x)*4;
+      to.data[b] = from[a]; to.data[b+1] = from[a+1]; to.data[b+2] = from[a+2]; to.data[b+3] = 255;
+    }
+  }
+  out.getContext("2d").putImageData(to,0,0);
+  return new Promise(r => out.toBlob(r, "image/jpeg", 0.85));
+}
 function pick(e){
   const list = [...e.target.files]; e.target.value = "";
   add(list);
@@ -169,7 +284,8 @@ function add(list){
       }else if(["image/jpeg","image/png","image/webp"].includes(f.type)){
         if(files[0]?.type === "application/pdf") files = [];
         if(files.length >= 4){ fail("You can scan up to 4 receipts at a time."); break; }
-        files.push(await shrink(f)); changed();
+        const cut = await crop(await shrink(f));
+        if(cut){ files.push(cut); changed(); }
       }else fail("Unsupported file. Choose JPG, PNG, WEBP or PDF.");
     }
   }).catch(() => fail("Could not open that photo. Try another one."));
@@ -219,15 +335,16 @@ $("run").onclick = async () => {
     if(!res.ok) throw new Error(json.detail || "Server error " + res.status);
     if(mine !== ctrl) return;
     const item = (v, conf) => ({v:String(v ?? ""), low:v == null || conf < 0.8});
+    const place = b => ({align:["left","center","right"].includes(b.align) ? b.align : b.type === "heading" ? "center" : "left"});
     const blocks = (json.blocks || []).map(b => {
-      if(b.type === "fields") return {type:"fields", fields:(b.fields || []).map(f => ({label:String(f.label ?? ""), ...item(f.value, f.confidence)}))};
+      if(b.type === "fields") return {...place(b), columns:b.columns, type:"fields", fields:(b.fields || []).map(f => ({label:String(f.label ?? ""), ...item(f.value, f.confidence)}))};
       if(b.type === "table"){
         const rows = (b.rows || []).map(r => r.map(c => item(c.value, c.confidence)));
         const width = Math.max((b.headers || []).length, ...rows.map(r => r.length), 1);
         rows.forEach(r => { while(r.length < width) r.push({v:"", low:true}); });
-        return {type:"table", headers:Array.from({length:width}, (_,i) => String(b.headers?.[i] ?? "Column " + (i+1))), rows};
+        return {...place(b), type:"table", headers:Array.from({length:width}, (_,i) => String(b.headers?.[i] ?? "Column " + (i+1))), rows};
       }
-      return {type:b.type === "heading" ? "heading" : "text", ...item(b.text ?? "", b.confidence)};
+      return {...place(b), type:b.type === "heading" ? "heading" : "text", ...item(b.text ?? "", b.confidence)};
     });
     if(!blocks.length) throw new Error("No readable content found. Update the Cloudflare code too.");
     data = {blocks};
@@ -259,6 +376,38 @@ function button(label, title, fn){
 }
 const swap = (a,i,j) => { if(j >= 0 && j < a.length) [a[i],a[j]] = [a[j],a[i]]; };
 
+// Reads "1,25,000", "Rs 500/-" and Urdu or Hindi digits
+function toNum(v){
+  const s = v.replace(/[\u0660-\u0669\u06F0-\u06F9\u0966-\u096F]/g, d => (d.charCodeAt(0) & 15) - (d >= "\u0966" && d <= "\u096F" ? 6 : 0))
+    .replace(/₹|rs\.?|\/-|,|\s/gi, "");
+  return /^-?\d+(\.\d+)?$/.test(s) ? Number(s) : null;
+}
+// Compares each written total with our own sum. It never changes the data.
+function checkTotals(t){
+  const isSub = /\bsub[ -]?total\b/i, isTotal = /\btotal\b|\bkul\b|(^|\s)(کل|میزان|कुल|योग)(\s|:|$)/i;
+  const out = [];
+  t.rows.forEach((row,n) => {
+    const sub = row.some(c => isSub.test(c.v));
+    if(!sub && !row.some(c => isTotal.test(c.v))) return;
+    const items = t.rows.slice(0,n).filter(r => !r.some(c => isSub.test(c.v) || isTotal.test(c.v)));
+    row.forEach((cell,k) => {
+      const written = toNum(cell.v);
+      if(written === null || /rate|price|\bsr\b|s\.? ?no|serial|date|phone/i.test(t.headers[k])) return;
+      let sum = 0, unclear = !items.length;
+      items.forEach(r => {
+        const v = r[k].v.trim(), x = toNum(v);
+        if(x === null){ if((v && v !== "-") || r[k].low) unclear = true; return; }
+        sum += r.some(c => /discount|\bless\b/i.test(c.v)) ? -Math.abs(x) : x;
+      });
+      sum = Math.round(sum * 100) / 100;
+      const name = t.headers[k] + ": ";
+      out.push(unclear ? "⚠ " + name + "cannot check, some values are unclear."
+        : Math.abs(sum - written) < 0.01 ? "✓ " + name + "total " + written + " is correct."
+        : "✗ " + name + "written total is " + written + ", but the items add up to " + sum + ".");
+    });
+  });
+  return out.join("\n");
+}
 function tableView(t){
   const wrap = el("div"), scroll = el("div","scroll"), table = el("table");
   const head = table.createTHead().insertRow();
@@ -282,7 +431,10 @@ function tableView(t){
   });
   table.dir = /[\u0600-\u06FF]/.test(JSON.stringify(t)) ? "rtl" : "ltr";
   scroll.append(table);
-  wrap.append(scroll,
+  const result = el("p","check");
+  const check = () => result.textContent = checkTotals(t);
+  check(); wrap.addEventListener("change", check);
+  wrap.append(scroll, result,
     button("Add row", "Add row", () => t.rows.push(t.headers.map(() => ({v:"",low:false})))),
     button("Add column", "Add column", () => { t.headers.push("New column"); t.rows.forEach(r => r.push({v:"",low:false})); }));
   return wrap;
@@ -290,7 +442,8 @@ function tableView(t){
 function render(){
   $("editor").hidden = false; $("empty").hidden = true;
   $("form").replaceChildren(...data.blocks.map(b => {
-    const box = el("div","block");
+    const box = el("div","block" + (b.type === "fields" && b.columns === 2 ? " two" : ""));
+    if(b.type !== "table") box.style.textAlign = b.align;
     if(b.type === "table") box.append(tableView(b));
     else if(b.type === "fields"){
       b.fields.forEach((f,i) => {
@@ -300,7 +453,7 @@ function render(){
       });
       box.append(button("Add field", "Add field", () => b.fields.push({label:"", v:"", low:false})));
     }else{
-      const i = field(b, "v", b.type, b.type === "heading" ? "input" : "textarea");
+      const i = field(b, "v", b.type, b.type === "heading" && !b.v.includes("\n") ? "input" : "textarea");
       if(b.type === "heading") i.className = "title";
       if(b.low) box.classList.add("low");
       box.append(i);
@@ -351,21 +504,27 @@ const actions = {
     const {Document,Packer,Paragraph,TextRun,Table,TableRow,TableCell} = docx;
     const children = data.blocks.flatMap(b => {
       if(b.type === "table") return [new Table({rows:toRows(b).map(r => new TableRow({children:r.map(v => new TableCell({children:[new Paragraph(v)]}))}))}), new Paragraph("")];
-      if(b.type === "heading") return [new Paragraph({alignment:"center", children:[new TextRun({text:b.v, bold:true, size:32})]})];
-      return toRows(b).map(r => new Paragraph(r.join(": ")));
+      if(b.type === "heading") return [new Paragraph({alignment:b.align, children:[new TextRun({text:b.v, bold:true, size:32})]})];
+      return toRows(b).map(r => new Paragraph({text:r.join(": "), alignment:b.align}));
     });
     download(await Packer.toBlob(new Document({sections:[{children}]})), "scan2data.docx");
   },
   pdf(){
     $("print").replaceChildren(...data.blocks.map(b => {
       if(b.type === "table"){
-        const t = el("table");
+        const t = el("table", "items");
         t.dir = /[\u0600-\u06FF]/.test(JSON.stringify(b)) ? "rtl" : "ltr";
         toRows(b).forEach(r => { const tr = t.insertRow(); r.forEach(v => tr.insertCell().textContent = v); });
         return t;
       }
+      if(b.type === "fields"){
+        const t = el("table", "kv");
+        b.fields.forEach(f => { const tr = t.insertRow(); [f.label, f.v].forEach(v => { const td = tr.insertCell(); td.textContent = v; td.dir = "auto"; }); });
+        return t;
+      }
       const d = el(b.type === "heading" ? "h2" : "p");
       d.textContent = toRows(b).map(r => r.join(": ")).join("\n");
+      d.style.textAlign = b.align;
       return d;
     }));
     window.print();
