@@ -32,7 +32,13 @@ table{border-collapse:collapse;width:100%}
 th,td{border:1px solid var(--line);padding:0}
 td input,th input{border:0;background:transparent;font:inherit;padding:8px;min-width:120px;width:100%;color:inherit}
 th{background:#e6eefb}
-.low{background:var(--mark)}
+.low,.low input,.low textarea{background:var(--mark)}
+.block{margin:0 0 16px}
+.block>input,.field input{width:100%;font:inherit;padding:8px;border:0;border-bottom:1px solid var(--line)}
+.title{font-size:1.3rem;font-weight:700;text-align:center}
+.field{display:grid;grid-template-columns:2fr 3fr auto;gap:6px;margin-bottom:4px}
+.field input:first-child{font-weight:600}
+.block textarea{min-height:90px}
 textarea{width:100%;min-height:300px;font:inherit;padding:12px}
 #status{font-weight:600}
 [hidden]{display:none!important}
@@ -113,11 +119,10 @@ textarea{width:100%;min-height:300px;font:inherit;padding:12px}
     <div id="editor" hidden>
       <div class="row">
         <button data-act="undo">Undo</button><button data-act="redo">Redo</button>
-        <span id="tableTools" class="row"><button data-act="addRow">Add row</button><button data-act="addCol">Add column</button><button data-act="copy">Copy table</button>
-        <input id="search" type="search" placeholder="Search rows" aria-label="Search rows"></span>
+        <button data-act="copy">Copy all</button>
+        <input id="search" type="search" placeholder="Search table rows" aria-label="Search table rows">
       </div>
-      <div id="tableBox" class="scroll"></div>
-      <textarea id="text" aria-label="Extracted text"></textarea>
+      <div id="form"></div>
       <h3>Download</h3>
       <div class="row">
         <button data-act="xlsx">Excel</button><button data-act="csv">CSV</button>
@@ -213,12 +218,19 @@ $("run").onclick = async () => {
     const json = await res.json().catch(() => ({}));
     if(!res.ok) throw new Error(json.detail || "Server error " + res.status);
     if(mine !== ctrl) return;
-    const cell = c => c && typeof c === "object" ? {v:String(c.value ?? ""), low:c.value == null || c.confidence < 0.8} : {v:String(c ?? ""), low:c == null};
-    const rows = (json.rows || []).map(r => r.map(cell));
-    const width = Math.max((json.headers || []).length, ...rows.map(r => r.length), 0);
-    if(!width && !json.text) throw new Error("No readable content found. Try a clearer photo.");
-    rows.forEach(r => { while(r.length < width) r.push({v:"", low:true}); });
-    data = {headers:Array.from({length:width}, (_,i) => String(json.headers?.[i] ?? "Column " + (i+1))), rows, text:json.text || ""};
+    const item = (v, conf) => ({v:String(v ?? ""), low:v == null || conf < 0.8});
+    const blocks = (json.blocks || []).map(b => {
+      if(b.type === "fields") return {type:"fields", fields:(b.fields || []).map(f => ({label:String(f.label ?? ""), ...item(f.value, f.confidence)}))};
+      if(b.type === "table"){
+        const rows = (b.rows || []).map(r => r.map(c => item(c.value, c.confidence)));
+        const width = Math.max((b.headers || []).length, ...rows.map(r => r.length), 1);
+        rows.forEach(r => { while(r.length < width) r.push({v:"", low:true}); });
+        return {type:"table", headers:Array.from({length:width}, (_,i) => String(b.headers?.[i] ?? "Column " + (i+1))), rows};
+      }
+      return {type:b.type === "heading" ? "heading" : "text", ...item(b.text ?? "", b.confidence)};
+    });
+    if(!blocks.length) throw new Error("No readable content found. Update the Cloudflare code too.");
+    data = {blocks};
     past = []; future = []; render();
     say("Done. Check highlighted values against the original.");
   }catch(err){
@@ -229,57 +241,80 @@ $("run").onclick = async () => {
   }
 };
 
-const isTable = () => data.headers.length > 0;
 const save = () => { past.push(JSON.stringify(data)); if(past.length > 50) past.shift(); future = []; };
+const el = (tag, cls) => Object.assign(document.createElement(tag), {className:cls || ""});
 
-function field(value, label, onEdit){
-  const i = document.createElement("input");
-  i.value = value; i.setAttribute("aria-label", label);
-  i.onchange = () => { save(); onEdit(i.value); };
+// An editable box bound to obj[key]
+function field(obj, key, label, tag = "input"){
+  const i = el(tag);
+  i.value = obj[key]; i.setAttribute("aria-label", label);
+  i.onchange = () => { save(); obj[key] = i.value; if(key === "v"){ obj.low = false; i.closest(".low")?.classList.remove("low"); } };
   return i;
 }
 function button(label, title, fn){
-  const b = document.createElement("button");
+  const b = el("button");
   b.textContent = label; b.title = title; b.setAttribute("aria-label", title);
   b.onclick = () => { save(); fn(); render(); };
   return b;
 }
 const swap = (a,i,j) => { if(j >= 0 && j < a.length) [a[i],a[j]] = [a[j],a[i]]; };
 
-function render(){
-  $("editor").hidden = false; $("empty").hidden = true;
-  $("tableTools").hidden = $("tableBox").hidden = !isTable();
-  $("text").hidden = isTable(); $("text").value = data.text;
-  if(!isTable()) return;
-  const table = document.createElement("table");
+function tableView(t){
+  const wrap = el("div"), scroll = el("div","scroll"), table = el("table");
   const head = table.createTHead().insertRow();
-  data.headers.forEach((h,c) => {
-    const th = document.createElement("th");
-    th.append(field(h, "Column heading", v => data.headers[c] = v),
-      button("←", "Move column left", () => { swap(data.headers,c,c-1); data.rows.forEach(r => swap(r,c,c-1)); }),
-      button("✕", "Delete column", () => { data.headers.splice(c,1); data.rows.forEach(r => r.splice(c,1)); if(!data.headers.length) data.rows = []; }));
+  t.headers.forEach((h,c) => {
+    const th = el("th");
+    th.append(field(t.headers, c, "Column heading"),
+      button("←", "Move column left", () => { swap(t.headers,c,c-1); t.rows.forEach(r => swap(r,c,c-1)); }),
+      button("✕", "Delete column", () => { t.headers.splice(c,1); t.rows.forEach(r => r.splice(c,1)); }));
     head.append(th);
   });
-  head.append(document.createElement("th"));
+  head.append(el("th"));
   const body = table.createTBody(), q = $("search").value.toLowerCase();
-  data.rows.forEach((r,n) => {
+  t.rows.forEach((r,n) => {
     const tr = body.insertRow();
     tr.hidden = q && !r.some(c => c.v.toLowerCase().includes(q));
     r.forEach((c,k) => {
       const td = tr.insertCell(); td.className = c.low ? "low" : "";
-      td.append(field(c.v, data.headers[k] + " row " + (n+1), v => { c.v = v; c.low = false; td.className = ""; }));
+      td.append(field(c, "v", t.headers[k] + " row " + (n+1)));
     });
-    tr.insertCell().append(
-      button("↑", "Move row up", () => swap(data.rows,n,n-1)),
-      button("✕", "Delete row", () => data.rows.splice(n,1)));
+    tr.insertCell().append(button("↑", "Move row up", () => swap(t.rows,n,n-1)), button("✕", "Delete row", () => t.rows.splice(n,1)));
   });
-  $("tableBox").replaceChildren(table);
+  scroll.append(table);
+  wrap.append(scroll,
+    button("Add row", "Add row", () => t.rows.push(t.headers.map(() => ({v:"",low:false})))),
+    button("Add column", "Add column", () => { t.headers.push("New column"); t.rows.forEach(r => r.push({v:"",low:false})); }));
+  return wrap;
+}
+function render(){
+  $("editor").hidden = false; $("empty").hidden = true;
+  $("form").replaceChildren(...data.blocks.map(b => {
+    const box = el("div","block");
+    if(b.type === "table") box.append(tableView(b));
+    else if(b.type === "fields"){
+      b.fields.forEach((f,i) => {
+        const row = el("div","field" + (f.low ? " low" : ""));
+        row.append(field(f, "label", "Field name"), field(f, "v", f.label), button("✕", "Delete field", () => b.fields.splice(i,1)));
+        box.append(row);
+      });
+      box.append(button("Add field", "Add field", () => b.fields.push({label:"", v:"", low:false})));
+    }else{
+      const i = field(b, "v", b.type, b.type === "heading" ? "input" : "textarea");
+      if(b.type === "heading") i.className = "title";
+      if(b.low) box.classList.add("low");
+      box.append(i);
+    }
+    return box;
+  }));
 }
 $("search").oninput = () => render();
-$("text").onchange = e => { save(); data.text = e.target.value; };
 
-const matrix = () => [data.headers, ...data.rows.map(r => r.map(c => c.v))];
-const plain = () => isTable() ? matrix().map(r => r.join("\t")).join("\n") : data.text;
+// Turns one block into spreadsheet-style rows
+const toRows = b => b.type === "table" ? [b.headers, ...b.rows.map(r => r.map(c => c.v))]
+  : b.type === "fields" ? b.fields.map(f => [f.label, f.v])
+  : b.v.split("\n").map(l => [l]);
+const allRows = () => data.blocks.flatMap(b => [...toRows(b), []]);
+const plain = () => allRows().map(r => r.join("\t")).join("\n");
 
 function download(blob, name){
   const a = document.createElement("a");
@@ -296,33 +331,41 @@ const excelValue = v => /^-?(0|[1-9]\d{0,2}(,\d\d)*,\d{3}|[1-9]\d*)(\.\d+)?$/.te
 const actions = {
   undo(){ if(past.length){ future.push(JSON.stringify(data)); data = JSON.parse(past.pop()); render(); } },
   redo(){ if(future.length){ past.push(JSON.stringify(data)); data = JSON.parse(future.pop()); render(); } },
-  addRow(){ save(); data.rows.push(data.headers.map(() => ({v:"",low:false}))); $("search").value = ""; render(); },
-  addCol(){ save(); data.headers.push("New column"); data.rows.forEach(r => r.push({v:"",low:false})); render(); },
-  async copy(){ try{ await navigator.clipboard.writeText(plain()); say("Table copied."); }catch{ say("Copy failed."); } },
+  async copy(){ try{ await navigator.clipboard.writeText(plain()); say("Copied."); }catch{ say("Copy failed."); } },
   txt(){ download(new Blob([plain()], {type:"text/plain;charset=utf-8"}), "scan2data.txt"); },
   csv(){
-    const rows = isTable() ? matrix() : data.text.split("\n").map(l => [l]);
-    download(new Blob(["\ufeff" + rows.map(r => r.map(csvCell).join(",")).join("\r\n")], {type:"text/csv;charset=utf-8"}), "scan2data.csv");
+    download(new Blob(["\ufeff" + allRows().map(r => r.map(csvCell).join(",")).join("\r\n")], {type:"text/csv;charset=utf-8"}), "scan2data.csv");
   },
   xlsx(){
-    const rows = isTable() ? [data.headers, ...data.rows.map(r => r.map(c => excelValue(c.v)))] : data.text.split("\n").map(l => [l]);
+    const rows = data.blocks.flatMap(b => {
+      let r = toRows(b);
+      if(b.type === "table") r = r.map((row,i) => i ? row.map(excelValue) : row);
+      return [...r, []];
+    });
     const wb = XLSX.utils.book_new();
-    XLSX.utils.book_append_sheet(wb, XLSX.utils.aoa_to_sheet(rows), "Data");
+    XLSX.utils.book_append_sheet(wb, XLSX.utils.aoa_to_sheet(rows), "Document");
     XLSX.writeFile(wb, "scan2data.xlsx");
   },
   async word(){
-    const {Document,Packer,Paragraph,Table,TableRow,TableCell} = docx;
-    const children = isTable()
-      ? [new Table({rows:matrix().map(r => new TableRow({children:r.map(v => new TableCell({children:[new Paragraph(v)]}))}))})]
-      : data.text.split("\n").map(l => new Paragraph(l));
+    const {Document,Packer,Paragraph,TextRun,Table,TableRow,TableCell} = docx;
+    const children = data.blocks.flatMap(b => {
+      if(b.type === "table") return [new Table({rows:toRows(b).map(r => new TableRow({children:r.map(v => new TableCell({children:[new Paragraph(v)]}))}))}), new Paragraph("")];
+      if(b.type === "heading") return [new Paragraph({alignment:"center", children:[new TextRun({text:b.v, bold:true, size:32})]})];
+      return toRows(b).map(r => new Paragraph(r.join(": ")));
+    });
     download(await Packer.toBlob(new Document({sections:[{children}]})), "scan2data.docx");
   },
   pdf(){
-    if(isTable()){
-      const t = document.createElement("table");
-      matrix().forEach(r => { const tr = t.insertRow(); r.forEach(v => tr.insertCell().textContent = v); });
-      $("print").replaceChildren(t);
-    } else $("print").textContent = data.text;
+    $("print").replaceChildren(...data.blocks.map(b => {
+      if(b.type === "table"){
+        const t = el("table");
+        toRows(b).forEach(r => { const tr = t.insertRow(); r.forEach(v => tr.insertCell().textContent = v); });
+        return t;
+      }
+      const d = el(b.type === "heading" ? "h2" : "p");
+      d.textContent = toRows(b).map(r => r.join(": ")).join("\n");
+      return d;
+    }));
     window.print();
   }
 };
