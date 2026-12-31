@@ -60,8 +60,7 @@ export default {
           contents: [{ parts: [
             ...files.map(f => ({ inline_data: { mime_type: f.mime, data: f.data } })),
             { text: prompt(kind, files.length) }] }],
-          generationConfig: { responseMimeType: "application/json", responseSchema: schema },
-        }),
+          generationConfig: { responseMimeType: "application/json", responseSchema: schema, thinkingConfig: { thinkingLevel: "low" } },        }),
       });
       if (res.status === 429) return stop("Free scan limit reached. Try again later.", 429);
       if (!res.ok) { console.error(res.status, await res.text()); return stop("AI service error (" + res.status + ").", 502); }
