@@ -131,8 +131,8 @@ textarea{width:100%;min-height:300px;font:inherit;padding:12px}
 <div id="print"></div>
 
 <script>
-// Set this to your backend URL, e.g. "https://your-api.onrender.com". Never put AI keys here.
-const API_BASE = "";
+// Your Cloudflare Worker URL. Never put AI keys here.
+const API_BASE = "https://dry-surf-677b.faizhamid0512.workers.dev";
 
 const $ = id => document.getElementById(id);
 let files = [], urls = [], ctrl, data, past = [], future = [], queue = Promise.resolve();
