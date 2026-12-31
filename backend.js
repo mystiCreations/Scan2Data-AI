@@ -10,7 +10,8 @@ const value = { type: "STRING", nullable: true };
 const cell = obj({ value, confidence: num }, ["value", "confidence"]);
 const field = obj({ label: str, value, confidence: num }, ["label", "value", "confidence"]);
 const block = obj({ type: { type: "STRING", enum: ["heading", "fields", "table", "text"] },
-  text: str, confidence: num, fields: list(field), headers: list(str), rows: list(list(cell)) }, ["type"]);
+  align: { type: "STRING", enum: ["left", "center", "right"] }, columns: num,
+  text: str, confidence: num, fields: list(field), headers: list(str), rows: list(list(cell)) }, ["type", "align"]);
 const schema = obj({ blocks: list(block) }, ["blocks"]);
 
 const prompt = (kind, count) => `Transcribe the ${count} attached file(s). Document type: ${kind}.
@@ -24,6 +25,12 @@ const prompt = (kind, count) => `Transcribe the ${count} attached file(s). Docum
   "table": every table, with its own column headings and one cell per column.
   "text": notes, terms, footer and other sentences.
 - Include everything written. Do not merge or drop any part.
+- Set align on every block to match its position on the paper: left, center or right.
+  Start a new block whenever the alignment changes.
+- Centred or right-side lines such as a letterhead address, phone line or report title must be
+  "heading" or "text" blocks, not "fields". Keep the original line breaks.
+- If labelled details are printed in two side-by-side columns, set columns to 2 and list them
+  row by row (left, then right). Otherwise set columns to 1.
 - Handwritten Urdu (including hisaab/account pages), Hindi, Kashmiri and English may be mixed.
   Keep each word in its original script. Do not translate or transliterate. Keep digits as written.
   For right-to-left tables, list columns from right to left, as they are read.
@@ -42,7 +49,7 @@ export default {
     const path = new URL(request.url).pathname;
 
     if (request.method === "OPTIONS") return new Response(null, { headers: cors });
-    if (request.method === "GET") return reply({ status: "ok", ocr_configured: !!env.GEMINI_API_KEY });
+    if (request.method === "GET") return reply({ status: "ok", version: 4, ocr_configured: !!env.GEMINI_API_KEY });
     if (request.method !== "POST" || path !== "/api/process") return stop("Not found.", 404);
     if (request.headers.get("Origin") !== env.ALLOWED_ORIGIN) return stop("This website is not allowed.", 403);
     if (!env.GEMINI_API_KEY) return stop("GEMINI_API_KEY is missing.", 503);
