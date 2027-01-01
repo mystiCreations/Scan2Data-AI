@@ -3,6 +3,10 @@
 <head>
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="theme-color" content="#0c1f3f">
+<link rel="manifest" href="manifest.json">
+<link rel="icon" href="icon-192.png">
+<link rel="apple-touch-icon" href="icon-192.png">
 <title>Scan2Data AI | Scan It. Extract It. Edit It.</title>
 <script src="https://cdnjs.cloudflare.com/ajax/libs/xlsx/0.18.5/xlsx.full.min.js"></script>
 <script src="https://cdn.jsdelivr.net/npm/docx@8.5.0/build/index.umd.js"></script>
@@ -86,6 +90,36 @@ textarea{width:100%;min-height:300px;font:inherit;padding:12px}
 @media(prefers-reduced-motion:reduce){.sheet i{animation-duration:6s}}
 @media print{#busy{display:none!important}#crop{display:none!important}#print .kv td{border:0;border-bottom:1px solid #bbb}#print .kv td:first-child{font-weight:700;width:35%}#print .items tr:first-child{font-weight:700;background:#eee}#print table{margin-bottom:16px}#cam,header,main{display:none!important}#print{display:block;white-space:pre-wrap}#print td,#print th{padding:4px 8px}}
 </style>
+<style>
+header{background:linear-gradient(135deg,#0c1f3f,#1d5fd1);padding:16px 16px 56px;border-radius:0 0 24px 24px}
+header .top{display:flex;align-items:center;gap:10px}
+header img{width:40px;height:40px;border-radius:10px;border:1px solid #ffffff55}
+header small{display:block;opacity:.8}
+#install{margin-left:auto;background:#fff;color:#0c1f3f;border:0;border-radius:99px;font-weight:700;padding:8px 16px}
+header h1{font-size:1.45rem;margin:18px 0 0}
+main{margin-top:-40px}
+main section{border:0;border-radius:18px;box-shadow:0 6px 24px #0c1f3f14;padding:18px}
+main h2{font-size:1.05rem;margin:0 0 12px}
+main button,main select{border-radius:12px;border-color:var(--line);font-weight:600;min-height:46px}
+main button:active,main .pick:active{transform:scale(.97)}
+main .primary{background:var(--blue);border-color:var(--blue)}
+.picks{display:grid;grid-template-columns:1fr 1fr;gap:12px}
+.picks .pick{display:flex;flex-direction:column;align-items:center;gap:4px;padding:18px 8px;min-height:112px;border:2px dashed var(--line);border-radius:16px;background:var(--paper);color:var(--navy);cursor:pointer;text-align:center}
+.pick b{font-size:2rem;line-height:1.2}
+#type,#run{width:100%;margin-top:12px}
+#run{min-height:54px;font-size:1.1rem}
+#run:disabled{display:none}
+#status{background:#e6eefb;border-radius:12px;padding:10px 12px;font-size:.92rem}
+main .row{gap:6px}
+main [data-act=paper],main [data-act=dataView]{flex:1}
+main [data-act].on{background:var(--navy);color:#fff}
+.downloads{display:grid;grid-template-columns:repeat(3,1fr);gap:8px}
+#search{flex:1;min-width:140px;padding:11px;border:1px solid var(--line);border-radius:12px;font:inherit}
+#preview img{border-radius:12px;max-height:55vh;object-fit:contain}
+#empty{color:#5b6b88;text-align:center}
+@media(max-width:899px){.grid:has(#editor:not([hidden]))>section:last-child{order:-1}}
+@media print{header,main{display:none!important}}
+</style>
 </head>
 <body>
 <div id="cam">
@@ -125,28 +159,28 @@ textarea{width:100%;min-height:300px;font:inherit;padding:12px}
 </div>
 
 <header><div class="wrap">
-  <strong>Scan2Data AI</strong> by Mystic Creations
+  <div class="top"><img src="icon-192.png" alt=""><div><strong>Scan2Data AI</strong><small>by Mystic Creations</small></div>
+  <button id="install" hidden>Install app</button></div>
   <h1>Turn handwritten documents into editable digital data.</h1>
-  <p>Scan It. Extract It. Edit It.</p>
 </div></header>
 
 <main class="wrap">
 <section>
-  <h2>Scan or upload document</h2>
-  <button id="open">Open camera</button>
-  <div class="row">
-    <label class="btn primary">Upload image or PDF<input type="file" id="file" multiple accept="image/jpeg,image/png,image/webp,application/pdf"></label>
-    <label class="btn">Take photo<input type="file" id="camera" accept="image/*" capture="environment"></label>
-    <select id="type" aria-label="Document type">
-      <option value="auto">Detect automatically</option><option value="ledger">Ledger or account book</option>
-      <option value="receipt">Receipt or bill</option><option value="invoice">Invoice</option>
-      <option value="register">Register or table</option><option value="form">Application form</option>
-      <option value="printed">Printed document</option><option value="notes">Handwritten notes</option>
-      <option value="list">List</option>
-    </select>
-    <button id="run" class="primary" disabled>Extract data</button>
+  <h2>New scan</h2>
+  <div class="picks">
+    <button class="pick" id="open"><b>📷</b>Scan with camera</button>
+    <label class="pick btn"><b>📁</b>Upload image or PDF<input type="file" id="file" multiple accept="image/jpeg,image/png,image/webp,application/pdf"></label>
   </div>
-  <p id="status" role="status">JPG, PNG, WEBP or PDF, up to 10 MB.</p>
+  <input type="file" id="camera" accept="image/*" capture="environment" hidden>
+  <select id="type" aria-label="Document type">
+    <option value="auto">Detect document type automatically</option><option value="ledger">Ledger or account book</option>
+    <option value="receipt">Receipt or bill</option><option value="invoice">Invoice</option>
+    <option value="register">Register or table</option><option value="form">Application form</option>
+    <option value="printed">Printed document</option><option value="notes">Handwritten notes</option>
+    <option value="list">List</option>
+  </select>
+  <button id="run" class="primary" disabled>✨ Extract data</button>
+  <p id="status" role="status">JPG, PNG, WEBP or PDF. Up to 4 photos.</p>
   <small>Your file is sent to our server and an external AI provider for reading.</small>
 </section>
 
@@ -165,7 +199,7 @@ textarea{width:100%;min-height:300px;font:inherit;padding:12px}
       <iframe id="paper" title="Editable copy of your paper" sandbox="allow-same-origin allow-modals"></iframe>
       <div id="form"></div>
       <h3>Download</h3>
-      <div class="row">
+      <div class="downloads">
         <button data-act="xlsx">Excel</button><button data-act="csv">CSV</button>
         <button data-act="word">Word</button><button data-act="pdf">Save as PDF</button>
         <button data-act="txt">Text</button>
@@ -505,6 +539,8 @@ function tableView(t){
 let shown; // the extraction currently drawn in the paper view
 function view(paper){
   $("paper").hidden = !paper; $("form").hidden = paper;
+  document.querySelector("[data-act=paper]").classList.toggle("on", paper);
+  document.querySelector("[data-act=dataView]").classList.toggle("on", !paper);
 }
 function fit(){
   const f = $("paper"), d = f.contentDocument;
@@ -618,6 +654,11 @@ document.querySelectorAll("[data-act]").forEach(b => b.onclick = () => {
   document.activeElement.blur();
   Promise.resolve(actions[b.dataset.act]()).catch(e => say("Action failed: " + e.message));
 });
+
+let installer;
+addEventListener("beforeinstallprompt", e => { e.preventDefault(); installer = e; $("install").hidden = false; });
+addEventListener("appinstalled", () => $("install").hidden = true);
+$("install").onclick = async () => { await installer?.prompt(); installer = null; $("install").hidden = true; };
 
 let stream, starting = 0;
 const note = m => { $("msg").textContent = m; $("msg").hidden = !m; };
