@@ -74,7 +74,17 @@ textarea{width:100%;min-height:300px;font:inherit;padding:12px}
 .tool span{display:grid;place-items:center;width:54px;height:54px;margin:0 auto 4px;border-radius:50%;background:#ffffff1a;font-size:1.4rem}
 #cam #shoot span{width:70px;height:70px;background:#fff;border:5px solid #999}
 #cam #hd[aria-pressed=true]{color:#6eaaff;font-weight:700}
-@media print{#crop{display:none!important}#print .kv td{border:0;border-bottom:1px solid #bbb}#print .kv td:first-child{font-weight:700;width:35%}#print .items tr:first-child{font-weight:700;background:#eee}#print table{margin-bottom:16px}#cam,header,main{display:none!important}#print{display:block;white-space:pre-wrap}#print td,#print th{padding:4px 8px}}
+#busy{position:fixed;inset:0;z-index:9;background:#0c1f3f;color:#fff;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:16px;padding:24px;text-align:center;animation:appear .25s ease;transition:opacity .35s}
+#busy.leave{opacity:0;pointer-events:none}
+.sheet{position:relative;width:min(70vw,260px);height:min(48vh,360px);border-radius:10px;overflow:hidden;background:#ffffff14}
+.sheet img{width:100%;height:100%;object-fit:contain}
+.sheet i{position:absolute;left:0;right:0;height:3px;top:0;background:#6eaaff;box-shadow:0 0 18px 8px #4a90ff88;animation:sweep 1.8s ease-in-out infinite alternate}
+#busy.failed .sheet i,#busy.ready .sheet i{display:none}
+#busyText{font-size:1.25rem;font-weight:700;margin:0}
+@keyframes sweep{to{top:calc(100% - 3px)}}
+@keyframes appear{from{opacity:0}}
+@media(prefers-reduced-motion:reduce){.sheet i{animation-duration:6s}}
+@media print{#busy{display:none!important}#crop{display:none!important}#print .kv td{border:0;border-bottom:1px solid #bbb}#print .kv td:first-child{font-weight:700;width:35%}#print .items tr:first-child{font-weight:700;background:#eee}#print table{margin-bottom:16px}#cam,header,main{display:none!important}#print{display:block;white-space:pre-wrap}#print td,#print th{padding:4px 8px}}
 </style>
 </head>
 <body>
@@ -105,6 +115,13 @@ textarea{width:100%;min-height:300px;font:inherit;padding:12px}
   <p class="bar">Drag the red corners to the edges of the paper</p>
   <svg id="cropSvg"></svg>
   <div class="bar"><button id="cropCancel">Retake</button><button id="cropFull">Full photo</button><button id="cropOk" class="primary">Crop</button></div>
+</div>
+
+<div id="busy" hidden>
+  <div class="sheet"><img id="busyImg" alt=""><i></i></div>
+  <p id="busyText" role="status"></p>
+  <small id="busyTime"></small>
+  <button id="busyBtn">Cancel</button>
 </div>
 
 <header><div class="wrap">
@@ -333,7 +350,7 @@ $("run").onclick = async () => {
   if(data && !confirm("Extract again? Your edits will be replaced.")) return;
   const mine = ctrl = new AbortController();
   const timer = setTimeout(() => mine.abort(), 120000);
-  $("run").disabled = true; say("Uploading and reading your document...");
+  $("run").disabled = true; say("Uploading and reading your document..."); busyStart();
   try{
     const parts = await Promise.all(files.map(f => new Promise((ok, no) => {
       const r = new FileReader();
@@ -359,15 +376,51 @@ $("run").onclick = async () => {
     if(!blocks.length) throw new Error("No readable content found. Update the Cloudflare code too.");
     data = {blocks, replica:json.replica || ""};
     past = []; future = []; render();
-    say("Done. Check highlighted values against the original.");
+    say("Done. Check highlighted values against the original."); busyDone();
   }catch(err){
-    if(mine === ctrl) say(err.name === "AbortError" ? "Timed out. Please try again." : "Could not extract: " + err.message);
+    if(mine === ctrl){
+      const m = err.name === "AbortError" ? "Timed out. Please try again." : "Could not extract: " + err.message;
+      say(m); busyFail(m);
+    }
   }finally{
     clearTimeout(timer);
     if(mine === ctrl) $("run").disabled = false;
   }
 };
 
+let ticker;
+function busyStart(){
+  const began = Date.now(), pdf = files[0].type === "application/pdf";
+  $("busy").hidden = false; $("busy").className = "";
+  $("busyImg").hidden = pdf; if(!pdf) $("busyImg").src = urls[0];
+  $("busyBtn").textContent = "Cancel";
+  const tick = () => {
+    const s = Math.round((Date.now() - began) / 1000);
+    $("busyText").textContent = s < 4 ? "Sending your document..." : s < 15 ? "Reading text and tables..." : s < 40 ? "Rebuilding the layout..." : "Large page, still working...";
+    $("busyTime").textContent = s + " seconds";
+  };
+  clearInterval(ticker); tick(); ticker = setInterval(tick, 1000);
+}
+function busyDone(){
+  clearInterval(ticker);
+  $("busy").className = "ready"; $("busyText").textContent = "✓ Ready"; $("busyTime").textContent = "";
+  $("editor").closest("section").scrollIntoView();
+  setTimeout(() => $("busy").classList.add("leave"), 500);
+  setTimeout(() => { if($("busy").classList.contains("leave")) $("busy").hidden = true; }, 900);
+}
+function busyFail(message){
+  clearInterval(ticker);
+  $("busy").className = "failed"; $("busyText").textContent = message;
+  $("busyTime").textContent = ""; $("busyBtn").textContent = "Close";
+}
+$("busyBtn").onclick = () => {
+  clearInterval(ticker);
+  if(!$("busy").classList.contains("failed")){
+    ctrl?.abort(); ctrl = null;
+    $("run").disabled = false; say("Cancelled.");
+  }
+  $("busy").hidden = true;
+};
 const save = () => { past.push(JSON.stringify(data)); if(past.length > 50) past.shift(); future = []; };
 const el = (tag, cls) => Object.assign(document.createElement(tag), {className:cls || ""});
 
